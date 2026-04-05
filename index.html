@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>border — yugop tribute</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: 'Helvetica Neue', Arial, sans-serif; }
+  canvas { display: block; cursor: crosshair; }
+  #ui {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 8px; z-index: 10; align-items: center;
+    opacity: 0.4; transition: opacity 0.3s;
+  }
+  #ui:hover { opacity: 1; }
+  .btn {
+    width: 28px; height: 28px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.5);
+    cursor: pointer; transition: all 0.2s;
+  }
+  .btn:hover { transform: scale(1.2); border-color: #fff; }
+  .btn.active { border-color: #fff; box-shadow: 0 0 8px rgba(255,255,255,0.6); }
+  .layer-toggle {
+    color: rgba(255,255,255,0.7); font-size: 11px; cursor: pointer;
+    padding: 4px 10px; border: 1px solid rgba(255,255,255,0.3);
+    border-radius: 12px; background: rgba(0,0,0,0.4); transition: all 0.2s;
+    user-select: none; margin-right: 8px;
+  }
+  .layer-toggle:hover { border-color: #fff; color: #fff; }
+  .layer-toggle.active { background: rgba(255,255,255,0.2); color: #fff; }
+  #credit {
+    position: fixed; top: 16px; right: 20px; z-index: 10;
+    font-size: 10px; letter-spacing: 0.5px; color: rgba(0,0,0,0.25);
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    mix-blend-mode: difference;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="credit">tribute to yugop</div>
+<div id="ui">
+  <div class="layer-toggle active" id="layerBtn" onclick="toggleLayers()">4 layers</div>
+</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W, H;
+const N = 60;
+
+const SCHEMES = [
+  { name: 'CMYK',     colors: ['#2070B0', '#C5006A', '#FFE500', '#000000'], bg: '#ffffff' },
+  { name: 'Ocean',    colors: ['#0B3D6B', '#1A7FA0', '#40C4AA', '#0A1628'], bg: '#E8F4F8' },
+  { name: 'Sunset',   colors: ['#FF6B35', '#D63384', '#7B2D8E', '#1A0A2E'], bg: '#FFF5E6' },
+  { name: 'Forest',   colors: ['#2D6A4F', '#52B788', '#B7E4C7', '#081C15'], bg: '#F0F7F4' },
+  { name: 'Neon',     colors: ['#FF0080', '#8000FF', '#00FFFF', '#0D0D0D'], bg: '#1A1A2E' },
+  { name: 'Earth',    colors: ['#8B4513', '#CD853F', '#DEB887', '#2C1810'], bg: '#FAF0E6' },
+  { name: 'Arctic',   colors: ['#4A90D9', '#87CEEB', '#E0F0FF', '#1C2833'], bg: '#F5F9FC' },
+  { name: 'Lava',     colors: ['#FF4500', '#FF6347', '#FFD700', '#1A0000'], bg: '#FFF8F0' },
+  { name: 'Mono',     colors: ['#555555', '#888888', '#BBBBBB', '#111111'], bg: '#F5F5F5' },
+  { name: 'Candy',    colors: ['#FF69B4', '#DDA0DD', '#87CEFA', '#2C003E'], bg: '#FFF0F5' },
+];
+
+let currentScheme = 0;
+let useFourLayers = true;
+
+// Each layer has distinct physical character:
+// Layer 0 (blue/top):   heavy, slow, wide ripple — like deep ocean water
+// Layer 1 (magenta):    medium weight, moderate speed
+// Layer 2 (yellow):     light, bouncy, fast ripple — like oil on water
+// Layer 3 (black/front): very responsive, sharp quick waves — like mercury
+// Very viscous, syrup-like — ultra low tension, high damping, very slow settle
+const FOUR_LAYERS = [
+  { damping: 0.996, spread: 0.02, tension: 0.0015, mouseK: 0.35, radius: 0.20, baseY: 0.28 },
+  { damping: 0.994, spread: 0.025, tension: 0.0025, mouseK: 0.55, radius: 0.16, baseY: 0.40 },
+  { damping: 0.992, spread: 0.03, tension: 0.004, mouseK: 0.80, radius: 0.12, baseY: 0.52 },
+  { damping: 0.990, spread: 0.035, tension: 0.006, mouseK: 1.00, radius: 0.10, baseY: 0.64 },
+];
+const ONE_LAYER = [
+  { damping: 0.994, spread: 0.025, tension: 0.003, mouseK: 1.0, radius: 0.15, baseY: 0.45 },
+];
+
+let ldata = [];
+
+function initLayers() {
+  const cfgs = useFourLayers ? FOUR_LAYERS : ONE_LAYER;
+  ldata = cfgs.map(c => ({
+    cfg: c,
+    h: new Float32Array(N),   // height (displacement from rest)
+    v: new Float32Array(N),   // velocity
+    yy: new Float32Array(N),  // cached screen Y
+  }));
+}
+initLayers();
+
+let mx = 0, my = 0, pmx = 0, pmy = 0, mvx = 0, mvy = 0, mspeed = 0, mactive = false;
+let mFirstMove = true; // skip first move after enter to avoid jump
+
+function resize() { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+canvas.addEventListener('mouseenter', e => {
+  // Set position without creating velocity on entry
+  pmx = mx = e.clientX; pmy = my = e.clientY;
+  mvx = mvy = mspeed = 0;
+  mFirstMove = true;
+  mactive = true;
+});
+canvas.addEventListener('mousemove', e => {
+  pmx = mx; pmy = my;
+  mx = e.clientX; my = e.clientY;
+  if (mFirstMove) { mFirstMove = false; mvx = mvy = mspeed = 0; return; }
+  mvx = mx - pmx; mvy = my - pmy;
+  mspeed = Math.sqrt(mvx * mvx + mvy * mvy);
+  mactive = true;
+});
+canvas.addEventListener('mouseleave', () => { mactive = false; mFirstMove = true; });
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  pmx = mx = e.touches[0].clientX;
+  pmy = my = e.touches[0].clientY;
+  mactive = true;
+}, { passive: false });
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const t = e.touches[0];
+  pmx = mx; pmy = my;
+  mx = t.clientX; my = t.clientY;
+  mvx = mx - pmx; mvy = my - pmy;
+  mspeed = Math.sqrt(mvx * mvx + mvy * mvy);
+  mactive = true;
+}, { passive: false });
+canvas.addEventListener('touchend', () => { mactive = false; });
+
+function update() {
+  if (!mactive) { mspeed *= 0.9; mvx *= 0.9; mvy *= 0.9; }
+
+  for (let li = 0; li < ldata.length; li++) {
+    const L = ldata[li];
+    const { damping, spread, tension, mouseK, radius, baseY } = L.cfg;
+    const restY = baseY * H;
+
+    // --- 1. Apply mouse force ---
+    if (mspeed > 1) {
+      // Speed response: slow = almost nothing, fast = dramatic
+      // Normalize speed: <5 = barely noticeable, >30 = full force
+      const sNorm = Math.max(0, (mspeed - 3) / 40); // 0..1+ range
+      const sFactor = Math.pow(Math.min(sNorm, 1.5), 1.8); // exponential curve
+      // Radius grows with speed
+      const rad = radius * W + mspeed * 1.5;
+      for (let i = 0; i < N; i++) {
+        const x = (i / (N - 1)) * W;
+        const dx = x - mx;
+        const dist = Math.abs(dx);
+        if (dist < rad) {
+          const inf = (1 - dist / rad);
+          const inf2 = inf * inf;
+          // All forces scaled by sFactor — slow mouse = near zero
+          L.v[i] += mvy * inf2 * mouseK * sFactor * 0.5;
+          L.v[i] += mspeed * inf2 * mouseK * sFactor * Math.sign(mvy || 0.1) * 0.1;
+          L.v[i] += Math.sin(dx * 0.015) * mspeed * inf * mouseK * sFactor * 0.04;
+        }
+      }
+    }
+
+    // --- 2. Spring tension (pull back toward rest = 0) ---
+    for (let i = 0; i < N; i++) {
+      L.v[i] -= L.h[i] * tension;
+      L.v[i] *= damping;
+      // Clamp velocity
+      if (L.v[i] > 18) L.v[i] = 18;
+      if (L.v[i] < -18) L.v[i] = -18;
+    }
+
+    // --- 3. Neighbor propagation (wave spreading) ---
+    for (let i = 0; i < N; i++) {
+      if (i > 0) L.v[i - 1] += spread * (L.h[i] - L.h[i - 1]);
+      if (i < N - 1) L.v[i + 1] += spread * (L.h[i] - L.h[i + 1]);
+    }
+
+    // --- 4. Integrate position ---
+    const maxH = H * 0.38;
+    for (let i = 0; i < N; i++) {
+      L.h[i] += L.v[i];
+      if (L.h[i] > maxH) { L.h[i] = maxH; L.v[i] = 0; }
+      if (L.h[i] < -maxH) { L.h[i] = -maxH; L.v[i] = 0; }
+      L.yy[i] = restY + L.h[i];
+    }
+  }
+
+  // --- 5. Min gap between layers ---
+  if (ldata.length > 1) {
+    const gap = 0.04 * H;
+    for (let li = 1; li < ldata.length; li++) {
+      const a = ldata[li - 1], b = ldata[li];
+      for (let i = 0; i < N; i++) {
+        const diff = b.yy[i] - a.yy[i];
+        if (diff < gap) {
+          const push = (gap - diff) * 0.3;
+          a.yy[i] -= push * 0.4;
+          b.yy[i] += push * 0.6;
+        }
+      }
+    }
+  }
+}
+
+function draw() {
+  const s = SCHEMES[currentScheme];
+  ctx.fillStyle = s.bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const count = useFourLayers ? ldata.length : 1;
+  for (let li = 0; li < count; li++) {
+    const yy = ldata[li].yy;
+    ctx.beginPath();
+    ctx.moveTo(-10, H + 10);
+    ctx.lineTo(-10, yy[0]);
+
+    for (let i = 0; i < N - 1; i++) {
+      const x0 = (i / (N - 1)) * W;
+      const x1 = ((i + 1) / (N - 1)) * W;
+      ctx.quadraticCurveTo(x0, yy[i], (x0 + x1) / 2, (yy[i] + yy[i + 1]) / 2);
+    }
+
+    ctx.lineTo(W + 10, yy[N - 1]);
+    ctx.lineTo(W + 10, H + 10);
+    ctx.closePath();
+    ctx.fillStyle = useFourLayers ? s.colors[li] : s.colors[3];
+    ctx.fill();
+  }
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+// UI
+function buildUI() {
+  const ui = document.getElementById('ui');
+  ui.querySelectorAll('.btn').forEach(b => b.remove());
+  SCHEMES.forEach((s, i) => {
+    const btn = document.createElement('div');
+    btn.className = 'btn' + (i === currentScheme ? ' active' : '');
+    const c = s.colors;
+    btn.style.background = `linear-gradient(135deg, ${c[0]} 25%, ${c[1]} 50%, ${c[2]} 75%, ${c[3]} 100%)`;
+    btn.title = s.name;
+    btn.onclick = () => {
+      currentScheme = i;
+      document.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    };
+    ui.appendChild(btn);
+  });
+}
+
+function toggleLayers() {
+  useFourLayers = !useFourLayers;
+  const btn = document.getElementById('layerBtn');
+  btn.textContent = useFourLayers ? '4 layers' : '1 layer';
+  btn.classList.toggle('active', useFourLayers);
+  initLayers();
+}
+
+buildUI();
+loop();
+</script>
+</body>
+</html>
